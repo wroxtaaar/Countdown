@@ -22,6 +22,22 @@ object CountdownScheduler {
     const val ACTION = "com.daycountdown.PHASE_CHANGE"
     const val ACTION_DISMISSED = "com.daycountdown.DISMISSED"
 
+    // Which timers to show during waking hours.
+    private const val PREFS = "settings"
+    private const val KEY_MODE = "mode"
+    const val MODE_BOTH = "both"
+    const val MODE_COUNTDOWN = "countdown"
+    const val MODE_ELAPSED = "elapsed"
+
+    fun getMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_MODE, MODE_BOTH) ?: MODE_BOTH
+
+    fun setMode(context: Context, mode: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MODE, mode).apply()
+    }
+
     // Change these two numbers if your routine changes.
     private const val WAKE_HOUR = 7   // 7 am
     // Day ends at midnight (12 am).
@@ -67,19 +83,21 @@ object CountdownScheduler {
         val remaining = (phase.endMillis - nowMillis).coerceAtLeast(1000)
         val passed = (nowMillis - phase.startMillis).coerceAtLeast(0)
 
+        val mode = getMode(context)
+        // During rest hours nothing has "passed" yet, so only the countdown can show.
+        val showLeft = !phase.isDay || mode != MODE_ELAPSED
+        val showPassed = phase.isDay && mode != MODE_COUNTDOWN
+
         val views = RemoteViews(context.packageName, R.layout.notif_countdown).apply {
+            setViewVisibility(R.id.left_col, if (showLeft) View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.passed_col, if (showPassed) View.VISIBLE else View.GONE)
+
             setTextViewText(R.id.title, if (phase.isDay) "Left today" else "Day starts in")
             setChronometerCountDown(R.id.chrono, true)
             setChronometer(R.id.chrono, nowElapsed + remaining, null, true)
 
-            if (phase.isDay) {
-                setViewVisibility(R.id.passed_col, View.VISIBLE)
-                setChronometerCountDown(R.id.chrono_up, false)
-                setChronometer(R.id.chrono_up, nowElapsed - passed, null, true)
-            } else {
-                // Nothing has "passed" yet during the rest hours, so hide that column.
-                setViewVisibility(R.id.passed_col, View.GONE)
-            }
+            setChronometerCountDown(R.id.chrono_up, false)
+            setChronometer(R.id.chrono_up, nowElapsed - passed, null, true)
         }
 
         val open = PendingIntent.getActivity(

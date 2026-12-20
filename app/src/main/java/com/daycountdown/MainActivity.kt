@@ -5,8 +5,11 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -23,6 +26,32 @@ class MainActivity : Activity() {
                 "To see it on the lock screen, open Settings > Notifications > Notifications on lock screen " +
                 "and choose to show all content."
         }
+        val modes = listOf(
+            CountdownScheduler.MODE_BOTH to "Show both timers",
+            CountdownScheduler.MODE_COUNTDOWN to "Countdown only (time left)",
+            CountdownScheduler.MODE_ELAPSED to "Count-up only (time passed since 7 am)"
+        )
+        val currentMode = CountdownScheduler.getMode(this)
+        val modeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            modes.forEach { (mode, label) ->
+                addView(RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = label
+                    tag = mode
+                    isChecked = mode == currentMode
+                })
+            }
+            setOnCheckedChangeListener { group, checkedId ->
+                val mode = group.findViewById<RadioButton>(checkedId).tag as String
+                CountdownScheduler.setMode(this@MainActivity, mode)
+                CountdownScheduler.apply(this@MainActivity)
+            }
+        }
+        val modeNote = TextView(this).apply {
+            textSize = 14f
+            text = "Between 12 am and 7 am only the countdown to morning is shown."
+        }
         val refresh = Button(this).apply {
             text = "Restart countdown"
             setOnClickListener { CountdownScheduler.apply(this@MainActivity) }
@@ -32,6 +61,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             addView(info)
+            addView(modeGroup)
+            addView(modeNote)
             addView(refresh)
         })
 
