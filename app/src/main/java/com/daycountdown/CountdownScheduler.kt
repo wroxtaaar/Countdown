@@ -22,49 +22,61 @@ object CountdownScheduler {
     const val ACTION = "com.daycountdown.PHASE_CHANGE"
     const val ACTION_DISMISSED = "com.daycountdown.DISMISSED"
 
-    // Which timers to show during waking hours.
-    private const val PREFS = "settings"
-    private const val KEY_MODE = "mode"
-    const val MODE_BOTH = "both"
-    const val MODE_COUNTDOWN = "countdown"
-    const val MODE_ELAPSED = "elapsed"
-
-    fun getMode(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_MODE, MODE_BOTH) ?: MODE_BOTH
-
-    fun setMode(context: Context, mode: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_MODE, mode).apply()
-    }
-
-    // Change these two numbers if your routine changes.
+    // Change this number if your routine changes. The day ends at midnight (12 am).
     private const val WAKE_HOUR = 7   // 7 am
-    // Day ends at midnight (12 am).
 
-    /** startMillis is when the waking day began (7 am); only meaningful when isDay is true. */
-    private data class Phase(val isDay: Boolean, val startMillis: Long, val endMillis: Long)
+    // Notification styles
+    const val STYLE_CLEAN = 0
+    const val STYLE_BIG_PERCENT = 1
+    const val STYLE_SOLID = 2
+    const val STYLE_NIGHT = 3
 
-    private fun currentPhase(now: ZonedDateTime = ZonedDateTime.now()): Phase =
-        if (now.hour >= WAKE_HOUR) {
-            // Waking day: counts down to the next midnight and counts up from 7 am.
-            val start = now.toLocalDate().atTime(WAKE_HOUR, 0).atZone(now.zone)
-            val end = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
-            Phase(true, start.toInstant().toEpochMilli(), end.toInstant().toEpochMilli())
-        } else {
-            // 12 am to 7 am: counts down to the start of the next day.
-            val end = now.toLocalDate().atTime(WAKE_HOUR, 0).atZone(now.zone)
-            Phase(false, 0L, end.toInstant().toEpochMilli())
-        }
+    // Which timers to show during waking hours
+    const val MODE_BOTH = 0
+    const val MODE_COUNTDOWN = 1
+    const val MODE_ELAPSED = 2
 
-    /** Posts the right countdown for right now and schedules the next switch. */
-    fun apply(context: Context) {
-        val phase = currentPhase()
-        post(context, phase)
-        scheduleNext(context, phase.endMillis + 1000)
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+
+    fun getStyle(context: Context): Int = prefs(context).getInt("style", STYLE_CLEAN)
+
+    fun setStyle(context: Context, style: Int) {
+        prefs(context).edit().putInt("style", style).apply()
     }
 
-    private fun post(context: Context, phase: Phase) {
+    fun getMode(context: Context): Int = prefs(context).getInt("mode", MODE_BOTH)
+
+    fun setMode(context: Context, mode: Int) {
+        prefs(context).edit().putInt("mode", mode).apply()
+    }
+
+    private data class Phase(val isDay: Boolean, val start: Long, val end: Long)
+
+    private fun currentPhase(now: ZonedDateTime = ZonedDateTime.now()): Phase {
+        val today = now.toLocalDate()
+        val wake = today.atTime(WAKE_HOUR, 0).atZone(now.zone).toInstant().toEpochMilli()
+        val midnightStart = today.atStartOfDay(now.zone).toInstant().toEpochMilli()
+        val nextMidnight = today.plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+        return if (now.hour >= WAKE_HOUR) Phase(true, wake, nextMidnight)
+        else Phase(false, midnightStart, wake)
+    }
+
+    /** Posts the right countdown for right now and schedules the next refresh. */
+    fun apply(context: Context) {
+        val now = System.currentTimeMillis()
+        val phase = currentPhase()
+        val len = phase.end - phase.start
+        val pct = ((now - phase.start) * 100 / len).toInt().coerceIn(0, 100)
+        post(context, phase, pct, now)
+
+        // Refresh the bar and percentage every 1%, and switch phase at 7 am and 12 am.
+        val nextTick = phase.start + (pct + 1) * len / 100
+        val next = if (nextTick >= phase.end) phase.end + 1000 else nextTick + 1000
+        scheduleNext(context, next)
+    }
+
+    private fun post(context: Context, phase: Phase, pct: Int, now: Long) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -78,26 +90,98 @@ object CountdownScheduler {
             }
         )
 
-        val nowMillis = System.currentTimeMillis()
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val remaining = (phase.endMillis - nowMillis).coerceAtLeast(1000)
-        val passed = (nowMillis - phase.startMillis).coerceAtLeast(0)
-
+        val remaining = (phase.end - now).coerceAtLeast(1000)
+        val passed = (now - phase.start).coerceAtLeast(0)
+        val style = getStyle(context)
         val mode = getMode(context)
-        // During rest hours nothing has "passed" yet, so only the countdown can show.
+
+        // Between 12 am and 7 am nothing has "passed since 7 am" yet, so only the countdown shows.
         val showLeft = !phase.isDay || mode != MODE_ELAPSED
         val showPassed = phase.isDay && mode != MODE_COUNTDOWN
+        val both = showLeft && showPassed
 
-        val views = RemoteViews(context.packageName, R.layout.notif_countdown).apply {
-            setViewVisibility(R.id.left_col, if (showLeft) View.VISIBLE else View.GONE)
-            setViewVisibility(R.id.passed_col, if (showPassed) View.VISIBLE else View.GONE)
+        val compactLayout: Int
+        val bigLayout: Int
+        when (style) {
+            STYLE_BIG_PERCENT -> { compactLayout = R.layout.notif_c_big_percent; bigLayout = R.layout.notif_big_percent }
+            STYLE_SOLID -> { compactLayout = R.layout.notif_c_solid; bigLayout = R.layout.notif_solid }
+            STYLE_NIGHT -> { compactLayout = R.layout.notif_c_night; bigLayout = R.layout.notif_night }
+            else -> { compactLayout = R.layout.notif_c_clean; bigLayout = R.layout.notif_clean }
+        }
 
-            setTextViewText(R.id.title, if (phase.isDay) "Left today" else "Day starts in")
+        val elapsedNow = SystemClock.elapsedRealtime()
+        val downBase = elapsedNow + remaining
+        val upBase = elapsedNow - passed
+
+        // Short wording when two timers share the width, the original longer wording otherwise.
+        val title = when {
+            !phase.isDay -> if (both) "Day starts in" else "Rest time. Your day starts in"
+            both -> "Left today"
+            else -> "Left in today\u2019s waking hours"
+        }
+        val passedTitle = if (both) "Passed" else "Passed since 7 am"
+
+        fun RemoteViews.common() {
+            setViewVisibility(R.id.col_left, if (showLeft) View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.col_passed, if (showPassed) View.VISIBLE else View.GONE)
+
             setChronometerCountDown(R.id.chrono, true)
-            setChronometer(R.id.chrono, nowElapsed + remaining, null, true)
+            setChronometer(R.id.chrono, downBase, null, true)
 
             setChronometerCountDown(R.id.chrono_up, false)
-            setChronometer(R.id.chrono_up, nowElapsed - passed, null, true)
+            setChronometer(R.id.chrono_up, upBase, null, true)
+
+            setProgressBar(R.id.bar, 100, pct, false)
+        }
+
+        // Collapsed view (what the lock screen shows): everything, in small compact text.
+        val compact = RemoteViews(context.packageName, compactLayout).apply {
+            common()
+            if (style == STYLE_BIG_PERCENT) {
+                setTextViewText(R.id.cap_left, if (phase.isDay) "left" else "to 7 am")
+                setTextViewText(R.id.cap_passed, "passed")
+                setTextViewText(R.id.cap_right, "done")
+                setTextViewText(R.id.percent, "$pct%")
+            } else {
+                setTextViewText(R.id.title, title)
+                setTextViewText(
+                    R.id.label,
+                    when {
+                        both -> "$pct% done"
+                        phase.isDay -> "$pct% done \u00B7 resets at 12 am"
+                        else -> "$pct% done \u00B7 day starts at 7 am"
+                    }
+                )
+                setTextViewText(R.id.passed_title, passedTitle)
+                setTextViewText(R.id.passed_label, if (both) "since 7 am" else "$pct% done")
+            }
+        }
+
+        // Expanded view (after tapping the arrow): the full layout with labels.
+        val big = RemoteViews(context.packageName, bigLayout).apply {
+            common()
+            when (style) {
+                STYLE_NIGHT -> {
+                    setTextViewText(R.id.title, title)
+                    setTextViewText(R.id.passed_title, passedTitle)
+                    setTextViewText(R.id.percent, "$pct% done")
+                }
+                STYLE_BIG_PERCENT -> {
+                    setTextViewText(R.id.cap_left, if (phase.isDay) "Time left" else "Day starts in")
+                    setTextViewText(R.id.cap_passed, "Passed")
+                    setTextViewText(R.id.cap_right, "Done")
+                    setTextViewText(R.id.percent, "$pct%")
+                }
+                else -> {
+                    setTextViewText(R.id.title, title)
+                    setTextViewText(R.id.passed_title, passedTitle)
+                    setTextViewText(
+                        R.id.label,
+                        if (phase.isDay) "$pct% of your day is done" else "$pct% of rest time is done"
+                    )
+                    setTextViewText(R.id.side, if (phase.isDay) "Resets at 12 am" else "Day starts at 7 am")
+                }
+            }
         }
 
         val open = PendingIntent.getActivity(
@@ -105,7 +189,7 @@ object CountdownScheduler {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        // Fires when the notification is swiped away or cleared; the receiver re-posts it.
+        // Fires when the notification is swiped away or cleared; the receiver posts it again.
         val dismissed = PendingIntent.getBroadcast(
             context, 2,
             Intent(context, PhaseReceiver::class.java).setAction(ACTION_DISMISSED),
@@ -115,7 +199,8 @@ object CountdownScheduler {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_hourglass)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomContentView(views)
+            .setCustomContentView(compact)
+            .setCustomBigContentView(big)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
