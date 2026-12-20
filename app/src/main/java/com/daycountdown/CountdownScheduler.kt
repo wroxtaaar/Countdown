@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -19,22 +20,25 @@ object CountdownScheduler {
     private const val CHANNEL_ID = "day_countdown"
     private const val NOTIF_ID = 1
     const val ACTION = "com.daycountdown.PHASE_CHANGE"
+    const val ACTION_DISMISSED = "com.daycountdown.DISMISSED"
 
     // Change these two numbers if your routine changes.
     private const val WAKE_HOUR = 7   // 7 am
     // Day ends at midnight (12 am).
 
-    private data class Phase(val isDay: Boolean, val endMillis: Long)
+    /** startMillis is when the waking day began (7 am); only meaningful when isDay is true. */
+    private data class Phase(val isDay: Boolean, val startMillis: Long, val endMillis: Long)
 
     private fun currentPhase(now: ZonedDateTime = ZonedDateTime.now()): Phase =
         if (now.hour >= WAKE_HOUR) {
-            // Waking day: counts down to the next midnight.
+            // Waking day: counts down to the next midnight and counts up from 7 am.
+            val start = now.toLocalDate().atTime(WAKE_HOUR, 0).atZone(now.zone)
             val end = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
-            Phase(true, end.toInstant().toEpochMilli())
+            Phase(true, start.toInstant().toEpochMilli(), end.toInstant().toEpochMilli())
         } else {
             // 12 am to 7 am: counts down to the start of the next day.
             val end = now.toLocalDate().atTime(WAKE_HOUR, 0).atZone(now.zone)
-            Phase(false, end.toInstant().toEpochMilli())
+            Phase(false, 0L, end.toInstant().toEpochMilli())
         }
 
     /** Posts the right countdown for right now and schedules the next switch. */
@@ -58,18 +62,35 @@ object CountdownScheduler {
             }
         )
 
-        val remaining = (phase.endMillis - System.currentTimeMillis()).coerceAtLeast(1000)
+        val nowMillis = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val remaining = (phase.endMillis - nowMillis).coerceAtLeast(1000)
+        val passed = (nowMillis - phase.startMillis).coerceAtLeast(0)
+
         val views = RemoteViews(context.packageName, R.layout.notif_countdown).apply {
-            setTextViewText(
-                R.id.title,
-                if (phase.isDay) "Left in today’s waking hours" else "Rest time. Your day starts in"
-            )
+            setTextViewText(R.id.title, if (phase.isDay) "Left today" else "Day starts in")
             setChronometerCountDown(R.id.chrono, true)
-            setChronometer(R.id.chrono, SystemClock.elapsedRealtime() + remaining, null, true)
+            setChronometer(R.id.chrono, nowElapsed + remaining, null, true)
+
+            if (phase.isDay) {
+                setViewVisibility(R.id.passed_col, View.VISIBLE)
+                setChronometerCountDown(R.id.chrono_up, false)
+                setChronometer(R.id.chrono_up, nowElapsed - passed, null, true)
+            } else {
+                // Nothing has "passed" yet during the rest hours, so hide that column.
+                setViewVisibility(R.id.passed_col, View.GONE)
+            }
         }
 
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // Fires when the notification is swiped away or cleared; the receiver re-posts it.
+        val dismissed = PendingIntent.getBroadcast(
+            context, 2,
+            Intent(context, PhaseReceiver::class.java).setAction(ACTION_DISMISSED),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -83,6 +104,7 @@ object CountdownScheduler {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setTimeoutAfter(remaining)
             .setContentIntent(open)
+            .setDeleteIntent(dismissed)
             .build()
 
         NotificationManagerCompat.from(context).notify(NOTIF_ID, notification)

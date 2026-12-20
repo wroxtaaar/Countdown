@@ -17,8 +17,9 @@ class MainActivity : Activity() {
         val info = TextView(this).apply {
             textSize = 18f
             text = "The countdown is running as a notification.\n\n" +
-                "From 7 am it counts down your 17 waking hours to 12 am. " +
+                "From 7 am it counts down your 17 waking hours to 12 am and also shows how much time has passed since 7 am. " +
                 "From 12 am to 7 am it counts down to the next morning. It resets by itself every day.\n\n" +
+                "If you swipe the notification away it comes straight back.\n\n" +
                 "To see it on the lock screen, open Settings > Notifications > Notifications on lock screen " +
                 "and choose to show all content."
         }
